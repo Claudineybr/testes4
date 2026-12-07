@@ -38,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       indices: ${{ steps.split.outputs.indices }}
-      chunks: ${{ steps.split.outputs.chunks }}
       total: ${{ steps.split.outputs.total }}
       batches_count: ${{ steps.split.outputs.batches_count }}
     steps:
@@ -66,6 +65,7 @@ jobs:
           import json
           import os
           import sys
+          import math
           import argparse
 
           parser = argparse.ArgumentParser()
@@ -77,6 +77,7 @@ jobs:
           LINKS_FILE = args.links_file
           BATCH_SIZE = args.batch_size
           START_INDEX = args.start_index
+          MAX_BATCHES = 256
 
           if not os.path.exists(LINKS_FILE):
               print('Arquivo {} nao encontrado'.format(LINKS_FILE))
@@ -87,26 +88,48 @@ jobs:
               lines = [l.strip() for l in f if l.strip() and not l.startswith('#')]
 
           lines = lines[START_INDEX:]
-          chunks = [lines[i:i+BATCH_SIZE] for i in range(0, len(lines), BATCH_SIZE)]
+          
+          if len(lines) == 0:
+              print('::error::Nenhum link encontrado a partir do indice {}.'.format(START_INDEX))
+              sys.exit(1)
 
+          total_linhas = len(lines)
+          
+          # Ajuste automático para não exceder o limite de 256 jobs do GitHub
+          effective_batch_size = BATCH_SIZE
+          if math.ceil(total_linhas / BATCH_SIZE) > MAX_BATCHES:
+              effective_batch_size = math.ceil(total_linhas / MAX_BATCHES)
+              print('::warning::O batch_size {} geraria mais de 256 jobs. Ajustando automaticamente para {} videos/job.'.format(BATCH_SIZE, effective_batch_size))
+
+          chunks = [lines[i:i+effective_batch_size] for i in range(0, total_linhas, effective_batch_size)]
           indices = list(range(len(chunks)))
+
+          with open('chunks.json', 'w', encoding='utf-8') as f:
+              json.dump(chunks, f, ensure_ascii=False)
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('indices={}\n'.format(json.dumps(indices)))
-              f.write('chunks={}\n'.format(json.dumps(chunks)))
-              f.write('total={}\n'.format(len(lines)))
+              f.write('total={}\n'.format(total_linhas))
               f.write('batches_count={}\n'.format(len(chunks)))
 
-          print('OK {} videos -> {} batches de {}'.format(len(lines), len(chunks), BATCH_SIZE))
+          print('OK {} videos -> {} batches de {}'.format(total_linhas, len(chunks), effective_batch_size))
           PYEOF
           python3 /tmp/split_links.py \
             --links_file "${{ github.event.inputs.links_file }}" \
             --batch_size "${{ github.event.inputs.batch_size }}" \
             --start_index "${{ github.event.inputs.start_index }}"
 
+      - name: Upload chunks artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-chunks
+          path: chunks.json
+          retention-days: 1
+
   detect:
     name: Whisper Detect (Batch ${{ matrix.batch_idx }})
     needs: prepare
+    if: ${{ needs.prepare.outputs.indices != '[]' && needs.prepare.outputs.indices != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -123,6 +146,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download chunks artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-chunks
+
       - name: Setup FFmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
@@ -138,15 +166,13 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Write batch file from chunks
-        env:
-          CHUNKS: ${{ needs.prepare.outputs.chunks }}
-          IDX: ${{ matrix.batch_idx }}
+      - name: Write batch file from chunks.json
         run: |
           python3 - << 'PYEOF'
           import json, os
-          chunks = json.loads(os.environ['CHUNKS'])
-          idx = int(os.environ['IDX'])
+          with open('chunks.json', 'r', encoding='utf-8') as f:
+              chunks = json.load(f)
+          idx = int(os.environ['BATCH_IDX'])
           with open('batch_{}.txt'.format(idx), 'w', encoding='utf-8') as f:
               f.write('\n'.join(chunks[idx]))
           print('batch_{}.txt com {} linhas'.format(idx, len(chunks[idx])))
