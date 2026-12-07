@@ -1,4 +1,4 @@
-name: Reclassificação Completa - Re-analisa TODOS os filmes
+name: Reclassificacao Completa - Re-analisa TODOS os filmes
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         required: true
         default: "todos_cnvods.txt"
       output_file:
-        description: "Arquivo de saída reclassificado"
+        description: "Arquivo de saida reclassificado"
         required: true
         default: "todos_cnvods_reclassificado.txt"
       batch_size:
@@ -20,11 +20,11 @@ on:
         required: false
         default: "base"
       sample_seconds:
-        description: "Segundos de áudio para analisar"
+        description: "Segundos de audio para analisar"
         required: false
         default: "60"
       seek_percent:
-        description: "Posição no vídeo (0.0 a 1.0, 0.5 = meio)"
+        description: "Posicao no video (0.0 a 1.0, 0.5 = meio)"
         required: false
         default: "0.5"
 
@@ -51,7 +51,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Parse do arquivo bruto → JSON estruturado
+      - name: Parse do arquivo bruto para JSON estruturado
         id: parse
         run: |
           python3 << 'EOF'
@@ -61,14 +61,14 @@ RAW_FILE = "${{ github.event.inputs.raw_file }}"
 BATCH_SIZE = int("${{ github.event.inputs.batch_size }}")
 
 if not os.path.exists(RAW_FILE):
-    print(f"::error::Arquivo {RAW_FILE} não encontrado")
-    print("Disponíveis:", os.listdir("."))
+    print(f"::error::Arquivo {RAW_FILE} nao encontrado")
+    print("Disponiveis:", os.listdir("."))
     exit(1)
 
 with open(RAW_FILE, "r", encoding="utf-8") as f:
     content = f.read()
 
-# Parse: cada linha = "Título (Ano) | tipo=filme | status=X | audios=Y | link=... | url=..."
+# Parse: cada linha = "Titulo (Ano) | tipo=filme | status=X | audios=Y | link=... | url=..."
 pattern = re.compile(
     r'^"([^"]+?\s\(\d{4}\))"\s*\|\s*tipo=([^\|]+)\s*\|\s*status=([^\|]+)\s*\|\s*audios=([^\|]+)\s*\|\s*link=([^\|]+)\s*\|\s*url=(https?://\S+)',
     re.MULTILINE
@@ -103,11 +103,11 @@ with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
     f.write(f"total={len(filmes)}\n")
     f.write(f"batches_count={len(chunks)}\n")
 
-print(f"✅ {len(filmes)} filmes → {len(chunks)} batches de {BATCH_SIZE}")
+print(f"OK {len(filmes)} filmes -> {len(chunks)} batches de {BATCH_SIZE}")
 EOF
 
   detect:
-    name: Detectar Áudio (Batch ${{ matrix.batch_idx }})
+    name: Detectar Audio (Batch ${{ matrix.batch_idx }})
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -140,7 +140,7 @@ EOF
           pip install -r requirements.txt
           python -c "import whisper; print('whisper:', whisper.__version__)"
           python -c "import whisper; whisper.load_model('${{ github.event.inputs.whisper_model }}')" 2>/dev/null || true
-          echo "✅ Dependências OK"
+          echo "Dependencias OK"
 
       - name: Create batch file
         run: |
@@ -170,7 +170,6 @@ WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
 DL_TIMEOUT = int(os.environ.get("DL_TIMEOUT", "180"))
 SEEK_PERCENT = float(os.environ.get("SEEK_PERCENT", "0.5"))
 
-# Mapeamento Whisper → status/audios padronizado
 LANG_MAP = {
     "pt": ("pt", "por"), "por": ("pt", "por"),
     "en": ("original", "eng"), "eng": ("original", "eng"),
@@ -225,7 +224,7 @@ def whisper_lang(wav_path, model_name):
 with open(BATCH_FILE, encoding="utf-8") as f:
     filmes = json.load(f)
 
-print(f"🎯 Batch {BATCH_IDX}: {len(filmes)} filmes | Modelo: {WHISPER_MODEL} | Amostra: {SAMPLE_SEC}s @ {int(SEEK_PERCENT*100)}%")
+print(f"Batch {BATCH_IDX}: {len(filmes)} filmes | Modelo: {WHISPER_MODEL} | Amostra: {SAMPLE_SEC}s @ {int(SEEK_PERCENT*100)}%")
 
 Path("tmp").mkdir(exist_ok=True)
 
@@ -240,23 +239,14 @@ for i, filme in enumerate(filmes):
 
     print(f"[{i+1}/{len(filmes)}] {titulo[:60]} (status: {status_antigo}, audios: {audios_antigo})")
 
-    # Pula se já tem status "pt" com áudio confirmado (opcional: descomente para pular)
-    # if status_antigo == "pt" and "por" in audios_antigo:
-    #     print(f"  ⏭ Já confirmado PT, pulando")
-    #     reclassificados.append({**filme, "status_novo": "pt", "audios_novo": "por", "whisper_lang": "pt", "acao": "mantido"})
-    #     stats["pt"] += 1
-    #     continue
-
-    # 1. Pega duração
     dur = get_duration(url)
     if dur and dur > 120:
         start = dur * SEEK_PERCENT
-        print(f"  ⏱ Duração: {dur:.0f}s → seek {start:.0f}s")
+        print(f"  Duracao: {dur:.0f}s -> seek {start:.0f}s")
     else:
         start = 0
-        print(f"  ⏱ Duração curta/desconhecida ({dur}) → início")
+        print(f"  Duracao curta/desconhecida ({dur}) -> inicio")
 
-    # 2. Baixa amostra
     wav = f"tmp/sample_{i}.wav"
     whisper_lang_code = "dl_fail"
     if download_sample(url, wav, start, SAMPLE_SEC, DL_TIMEOUT):
@@ -264,13 +254,12 @@ for i, filme in enumerate(filmes):
         try: os.remove(wav)
         except: pass
     elif start > 0:
-        print(f"  ↻ Fallback: tentando do início...")
+        print(f"  Fallback: tentando do inicio...")
         if download_sample(url, wav, 0, SAMPLE_SEC, DL_TIMEOUT):
             whisper_lang_code = whisper_lang(wav, WHISPER_MODEL)
             try: os.remove(wav)
             except: pass
 
-    # 3. Determina novo status
     lang_lower = whisper_lang_code.lower()
     if lang_lower in LANG_MAP:
         status_novo, audios_novo = LANG_MAP[lang_lower]
@@ -289,14 +278,13 @@ for i, filme in enumerate(filmes):
         "acao": "alterado" if (status_novo != status_antigo or audios_novo != audios_antigo) else "mantido"
     })
 
-    print(f"  → Whisper: {whisper_lang_code} | Novo: {status_novo} / {audios_novo}")
+    print(f"  -> Whisper: {whisper_lang_code} | Novo: {status_novo} / {audios_novo}")
 
-# Salva batch reclassificado
 with open(OUT_FILE, "w", encoding="utf-8") as f:
     json.dump(reclassificados, f, ensure_ascii=False, indent=2)
 
-print(f"✅ Batch {BATCH_IDX} concluído: {OUT_FILE}")
-print(f"📊 Stats: {stats}")
+print(f"Batch {BATCH_IDX} concluido: {OUT_FILE}")
+print(f"Stats: {stats}")
 PYEOF
 
       - name: Upload batch reclassificado
@@ -334,47 +322,42 @@ for bf in batch_files:
 
 print(f"Total filmes: {len(all_filmes)}")
 
-# Stats
 from collections import Counter
 stats_status = Counter(f["status_novo"] for f in all_filmes)
 stats_acao = Counter(f["acao"] for f in all_filmes)
 stats_whisper = Counter(f["whisper_lang"] for f in all_filmes)
 
-print("\n📊 Distribuição status novo:")
+print("\nDistribuicao status novo:")
 for s, c in stats_status.most_common():
     print(f"  {s:12} : {c}")
-print("\n📊 Ações:")
+print("\nAcoes:")
 for a, c in stats_acao.most_common():
     print(f"  {a:10} : {c}")
-print("\n📊 Whisper langs (top 20):")
-for l, c in stats_whisper.most_common(20):
+print("\nTop 10 idiomas Whisper:")
+for l, c in stats_whisper.most_common(10):
     print(f"  {l:8} : {c}")
 
-# Gera arquivo no formato original
 with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
     for filme in all_filmes:
-        # Formato: "Título (Ano)" | tipo=filme | status=X | audios=Y | link=Z | url=...
         line = f'"{filme["titulo"]}" | tipo={filme["tipo"]} | status={filme["status_novo"]} | audios={filme["audios_novo"]} | link={filme["link"]} | url={filme["url"]}'
         f.write(line + "\n")
 
-print(f"\n✅ Arquivo final gerado: {OUTPUT_FILE}")
+print(f"\nArquivo final gerado: {OUTPUT_FILE}")
 
-# Também salva JSON completo para auditoria
 with open("reclassificacao_completa.json", "w", encoding="utf-8") as f:
     json.dump(all_filmes, f, ensure_ascii=False, indent=2)
 
-# Summary para GitHub
 with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as s:
-    s.write("## ✅ Reclassificação Completa Concluída\n\n")
+    s.write("## Reclassificacao Completa Concluida\n\n")
     s.write(f"- **Total filmes:** {len(all_filmes)}\n")
     s.write(f"- **Arquivo final:** {OUTPUT_FILE}\n\n")
-    s.write("### 📊 Novos Status\n")
+    s.write("### Novos Status\n")
     for st, cnt in stats_status.most_common():
         s.write(f"- **{st}**: {cnt}\n")
-    s.write("\n### 🔄 Ações\n")
+    s.write("\n### Acoes\n")
     for ac, cnt in stats_acao.most_common():
         s.write(f"- **{ac}**: {cnt}\n")
-    s.write("\n### 🗣️ Top 10 idiomas Whisper\n")
+    s.write("\n### Top 10 idiomas Whisper\n")
     for lg, cnt in stats_whisper.most_common(10):
         s.write(f"- **{lg}**: {cnt}\n")
 EOF
@@ -384,7 +367,7 @@ EOF
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "${{ github.event.inputs.output_file }}" reclassificacao_completa.json
-          git commit -m "🔄 Reclassificação completa: ${{ steps.parse.outputs.total }} filmes re-analisados via Whisper" || echo "Sem mudanças"
+          git commit -m "Reclassificacao completa: ${{ steps.parse.outputs.total }} filmes re-analisados via Whisper" || echo "Sem mudancas"
           git push
 
       - name: Upload arquivo final
@@ -398,7 +381,7 @@ EOF
 
       - name: Resumo Final
         run: |
-          echo "## ✅ Reclassificação Finalizada" >> $GITHUB_STEP_SUMMARY
+          echo "## Reclassificacao Finalizada" >> $GITHUB_STEP_SUMMARY
           echo "- **Total processado:** ${{ needs.prepare.outputs.total }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Batches:** ${{ needs.prepare.outputs.batches_count }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Modelo:** ${{ github.event.inputs.whisper_model }}" >> $GITHUB_STEP_SUMMARY
