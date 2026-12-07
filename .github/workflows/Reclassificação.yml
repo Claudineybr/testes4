@@ -1,0 +1,116 @@
+name: Reclassificação - Extrai status=indefinido
+
+on:
+  workflow_dispatch:
+    inputs:
+      raw_file:
+        description: "Nome do arquivo bruto no repo (ex: todos_cnvods.txt)"
+        required: true
+        default: "todos_cnvods.txt"
+      output_file:
+        description: "Arquivo de saída"
+        required: true
+        default: "links_indefinidos.txt"
+
+permissions:
+  contents: write  # para commit do arquivo gerado
+
+jobs:
+  extract:
+    name: Extrair indefinidos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verificar arquivo de entrada
+        run: |
+          if [ ! -f "${{ github.event.inputs.raw_file }}" ]; then
+            echo "❌ Arquivo '${{ github.event.inputs.raw_file }}' não encontrado no repositório"
+            echo "Arquivos disponíveis:"
+            ls -la
+            exit 1
+          fi
+          echo "✅ Arquivo encontrado: $(wc -l < ${{ github.event.inputs.raw_file }}) linhas"
+
+      - name: Extrair status=indefinido
+        id: extract
+        run: |
+          python3 << 'EOF'
+import re, sys
+
+RAW_FILE = "${{ github.event.inputs.raw_file }}"
+OUT_FILE = "${{ github.event.inputs.output_file }}"
+
+with open(RAW_FILE, "r", encoding="utf-8") as f:
+    content = f.read()
+
+# Linhas com status=indefinido
+indefinido_lines = [line for line in content.split('\n') if 'status=indefinido' in line]
+print(f"Linhas com status=indefinido: {len(indefinido_lines)}")
+
+matches = []
+for line in indefinido_lines:
+    parts = line.split(' | ')
+    if len(parts) >= 5:
+        title_part = parts[0].strip()
+        url_part = parts[-1].strip()
+        # Remove aspas do título
+        if title_part.startswith('"') and title_part.endswith('"'):
+            title = title_part[1:-1]
+        else:
+            title = title_part
+        # Extrai URL
+        url_match = re.search(r'url=(https?://\S+)', url_part)
+        if url_match:
+            matches.append((title, url_match.group(1)))
+        else:
+            print(f"NO URL: {line[:100]}", file=sys.stderr)
+
+print(f"Extraídos: {len(matches)}")
+
+with open(OUT_FILE, "w", encoding="utf-8") as f:
+    for titulo, url in matches:
+        f.write(f"{titulo} | {url}\n")
+
+print(f"Salvo em: {OUT_FILE}")
+
+# Output para próximo step
+with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+    f.write(f"count={len(matches)}\n")
+    f.write(f"file={OUT_FILE}\n")
+EOF
+
+      - name: Commit e push do resultado
+        if: steps.extract.outputs.count != '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ github.event.inputs.output_file }}"
+          git commit -m "🔄 Reclassificação: ${steps.extract.outputs.count} títulos status=indefinido extraídos" || echo "Nenhuma mudança"
+          git push
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: links-indefinidos
+          path: ${{ github.event.inputs.output_file }}
+          retention-days: 30
+
+      - name: Resumo
+        run: |
+          echo "## ✅ Reclassificação concluída" >> $GITHUB_STEP_SUMMARY
+          echo "- **Arquivo origem:** ${{ github.event.inputs.raw_file }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Títulos extraídos:** ${{ steps.extract.outputs.count }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Arquivo gerado:** ${{ github.event.inputs.output_file }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Artifact:** links-indefinidos (download disponível)" >> $GITHUB_STEP_SUMMARY
+EOF
