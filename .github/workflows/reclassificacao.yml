@@ -77,8 +77,9 @@ jobs:
           with open(RAW_FILE, 'r', encoding='utf-8') as f:
               content = f.read()
 
+          # Regex flexível: aceita "Titulo" (Ano) ou "Titulo (Ano)", com ou sem tipo=filme
           pattern = re.compile(
-              r'^"([^"]+?\s\(\d{4}\))"\s*\|\s*tipo=([^\|]+)\s*\|\s*status=([^\|]+)\s*\|\s*audios=([^\|]+)\s*\|\s*link=([^\|]+)\s*\|\s*url=(https?://\S+)',
+              r'^"([^"]+?)(?:\s*\((\d{4})\))?"\s*(?:\((\d{4})\))?\s*\|\s*(?:tipo=[^\|]+\s*\|\s*)?status=([^\|]+)\s*\|\s*audios=([^\|]+)\s*\|\s*link=([^\|]+)\s*\|\s*url=(https?://\S+)',
               re.MULTILINE
           )
 
@@ -90,10 +91,14 @@ jobs:
               sys.exit(1)
 
           filmes = []
-          for titulo, tipo, status, audios, link, url in matches:
+          for t1, ano1, ano2, status, audios, link, url in matches:
+              ano = ano1 if ano1 else ano2
+              titulo = t1.strip()
+              titulo_completo = "{} ({})".format(titulo, ano) if ano else titulo
+              
               filmes.append({
-                  "titulo": titulo.strip(),
-                  "tipo": tipo.strip(),
+                  "titulo": titulo_completo,
+                  "tipo": "filme",
                   "status_atual": status.strip(),
                   "audios_atual": audios.strip(),
                   "link": link.strip(),
@@ -118,7 +123,6 @@ jobs:
   detect:
     name: Detectar Audio (Batch ${{ matrix.batch_idx }})
     needs: prepare
-    # Condição adicionada para pular o job caso a matriz esteja vazia
     if: ${{ needs.prepare.outputs.indices != '[]' && needs.prepare.outputs.indices != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
