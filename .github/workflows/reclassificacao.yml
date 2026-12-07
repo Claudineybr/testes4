@@ -59,6 +59,7 @@ jobs:
           import re
           import os
           import sys
+          import math
           import argparse
 
           parser = argparse.ArgumentParser()
@@ -68,6 +69,7 @@ jobs:
 
           RAW_FILE = args.raw_file
           BATCH_SIZE = args.batch_size
+          MAX_BATCHES = 256 # Limite máximo de jobs do GitHub Actions
 
           if not os.path.exists(RAW_FILE):
               print('::error::Arquivo {} nao encontrado'.format(RAW_FILE))
@@ -103,19 +105,26 @@ jobs:
                   "url": url.strip()
               })
 
-          chunks = [filmes[i:i+BATCH_SIZE] for i in range(0, len(filmes), BATCH_SIZE)]
+          total_filmes = len(filmes)
+          
+          # Ajuste automático para não exceder o limite de 256 jobs do GitHub
+          effective_batch_size = BATCH_SIZE
+          if math.ceil(total_filmes / BATCH_SIZE) > MAX_BATCHES:
+              effective_batch_size = math.ceil(total_filmes / MAX_BATCHES)
+              print('::warning::O batch_size {} geraria mais de 256 jobs. Ajustando automaticamente para {} filmes/job.'.format(BATCH_SIZE, effective_batch_size))
+
+          chunks = [filmes[i:i+effective_batch_size] for i in range(0, total_filmes, effective_batch_size)]
           indices = list(range(len(chunks)))
 
-          # Salva os chunks em um arquivo para ser usado como Artifact (evita limite de 1MB)
           with open('chunks.json', 'w', encoding='utf-8') as f:
               json.dump(chunks, f, ensure_ascii=False)
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('indices={}\n'.format(json.dumps(indices)))
-              f.write('total={}\n'.format(len(filmes)))
+              f.write('total={}\n'.format(total_filmes))
               f.write('batches_count={}\n'.format(len(chunks)))
 
-          print('OK {} filmes -> {} batches de {}'.format(len(filmes), len(chunks), BATCH_SIZE))
+          print('OK {} filmes -> {} batches de {}'.format(total_filmes, len(chunks), effective_batch_size))
           PYEOF
           python3 /tmp/parse_raw.py \
             --raw_file "${{ github.event.inputs.raw_file }}" \
