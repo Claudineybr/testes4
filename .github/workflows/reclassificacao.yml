@@ -69,7 +69,7 @@ jobs:
 
           RAW_FILE = args.raw_file
           BATCH_SIZE = args.batch_size
-          MAX_BATCHES = 256 # Limite máximo de jobs do GitHub Actions
+          MAX_BATCHES = 256
 
           if not os.path.exists(RAW_FILE):
               print('::error::Arquivo {} nao encontrado'.format(RAW_FILE))
@@ -107,7 +107,6 @@ jobs:
 
           total_filmes = len(filmes)
           
-          # Ajuste automático para não exceder o limite de 256 jobs do GitHub
           effective_batch_size = BATCH_SIZE
           if math.ceil(total_filmes / BATCH_SIZE) > MAX_BATCHES:
               effective_batch_size = math.ceil(total_filmes / MAX_BATCHES)
@@ -145,7 +144,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 20 # Aumentado de 5 para 20 para rodar 4x mais rápido
       matrix:
         batch_idx: ${{ fromJson(needs.prepare.outputs.indices) }}
     env:
@@ -197,6 +196,7 @@ jobs:
           import subprocess
           import sys
           from pathlib import Path
+          import whisper
 
           BATCH_IDX = int(os.environ.get('BATCH_IDX', '0'))
           BATCH_FILE = 'batch_{}.json'.format(BATCH_IDX)
@@ -251,17 +251,20 @@ jobs:
                   print('  [ERRO download] {}'.format(e))
                   return False
 
-          def whisper_lang(wav_path, model_name):
-              import whisper
-              model = whisper.load_model(model_name)
+          # OTIMIZAÇÃO: Carrega o modelo apenas UMA vez por batch
+          print('Carregando modelo Whisper: {} ...'.format(WHISPER_MODEL))
+          model = whisper.load_model(WHISPER_MODEL)
+          print('Modelo carregado na memoria.')
+
+          def whisper_lang(wav_path):
               result = model.transcribe(wav_path, language=None, task='transcribe', fp16=False)
               return result.get('language', 'und')
 
           with open(BATCH_FILE, 'r', encoding='utf-8') as f:
               filmes = json.load(f)
 
-          print('Batch {}: {} filmes | Modelo: {} | Amostra: {}s @ {}%'.format(
-              BATCH_IDX, len(filmes), WHISPER_MODEL, SAMPLE_SEC, int(SEEK_PERCENT*100)))
+          print('Batch {}: {} filmes | Amostra: {}s @ {}%'.format(
+              BATCH_IDX, len(filmes), SAMPLE_SEC, int(SEEK_PERCENT*100)))
 
           Path('tmp').mkdir(exist_ok=True)
 
@@ -288,7 +291,7 @@ jobs:
               wav = 'tmp/sample_{}.wav'.format(i)
               whisper_lang_code = 'dl_fail'
               if download_sample(url, wav, start, SAMPLE_SEC, DL_TIMEOUT):
-                  whisper_lang_code = whisper_lang(wav, WHISPER_MODEL)
+                  whisper_lang_code = whisper_lang(wav)
                   try:
                       os.remove(wav)
                   except:
@@ -296,7 +299,7 @@ jobs:
               elif start > 0:
                   print('  Fallback: tentando do inicio...')
                   if download_sample(url, wav, 0, SAMPLE_SEC, DL_TIMEOUT):
-                      whisper_lang_code = whisper_lang(wav, WHISPER_MODEL)
+                      whisper_lang_code = whisper_lang(wav)
                       try:
                           os.remove(wav)
                       except:
