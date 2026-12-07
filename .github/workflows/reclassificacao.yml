@@ -85,6 +85,10 @@ jobs:
           matches = pattern.findall(content)
           print('Total filmes parseados: {}'.format(len(matches)))
 
+          if len(matches) == 0:
+              print('::error::Nenhum filme foi encontrado no arquivo. Verifique o formato das linhas.')
+              sys.exit(1)
+
           filmes = []
           for titulo, tipo, status, audios, link, url in matches:
               filmes.append({
@@ -114,6 +118,8 @@ jobs:
   detect:
     name: Detectar Audio (Batch ${{ matrix.batch_idx }})
     needs: prepare
+    # Condição adicionada para pular o job caso a matriz esteja vazia
+    if: ${{ needs.prepare.outputs.indices != '[]' && needs.prepare.outputs.indices != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
