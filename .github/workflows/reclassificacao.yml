@@ -38,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       indices: ${{ steps.parse.outputs.indices }}
-      chunks: ${{ steps.parse.outputs.chunks }}
       total: ${{ steps.parse.outputs.total }}
       batches_count: ${{ steps.parse.outputs.batches_count }}
     steps:
@@ -77,7 +76,6 @@ jobs:
           with open(RAW_FILE, 'r', encoding='utf-8') as f:
               content = f.read()
 
-          # Regex flexível: aceita "Titulo" (Ano) ou "Titulo (Ano)", com ou sem tipo=filme
           pattern = re.compile(
               r'^"([^"]+?)(?:\s*\((\d{4})\))?"\s*(?:\((\d{4})\))?\s*\|\s*(?:tipo=[^\|]+\s*\|\s*)?status=([^\|]+)\s*\|\s*audios=([^\|]+)\s*\|\s*link=([^\|]+)\s*\|\s*url=(https?://\S+)',
               re.MULTILINE
@@ -108,9 +106,12 @@ jobs:
           chunks = [filmes[i:i+BATCH_SIZE] for i in range(0, len(filmes), BATCH_SIZE)]
           indices = list(range(len(chunks)))
 
+          # Salva os chunks em um arquivo para ser usado como Artifact (evita limite de 1MB)
+          with open('chunks.json', 'w', encoding='utf-8') as f:
+              json.dump(chunks, f, ensure_ascii=False)
+
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('indices={}\n'.format(json.dumps(indices)))
-              f.write('chunks={}\n'.format(json.dumps(chunks)))
               f.write('total={}\n'.format(len(filmes)))
               f.write('batches_count={}\n'.format(len(chunks)))
 
@@ -119,6 +120,13 @@ jobs:
           python3 /tmp/parse_raw.py \
             --raw_file "${{ github.event.inputs.raw_file }}" \
             --batch_size "${{ github.event.inputs.batch_size }}"
+
+      - name: Upload chunks artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-chunks
+          path: chunks.json
+          retention-days: 1
 
   detect:
     name: Detectar Audio (Batch ${{ matrix.batch_idx }})
@@ -140,6 +148,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download chunks artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-chunks
+
       - name: Setup FFmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
@@ -155,15 +168,13 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Write batch file from chunks
-        env:
-          CHUNKS: ${{ needs.prepare.outputs.chunks }}
-          IDX: ${{ matrix.batch_idx }}
+      - name: Write batch file from chunks.json
         run: |
           python3 - << 'PYEOF'
           import json, os
-          chunks = json.loads(os.environ['CHUNKS'])
-          idx = int(os.environ['IDX'])
+          with open('chunks.json', 'r', encoding='utf-8') as f:
+              chunks = json.load(f)
+          idx = int(os.environ['BATCH_IDX'])
           with open('batch_{}.json'.format(idx), 'w', encoding='utf-8') as f:
               json.dump(chunks[idx], f, ensure_ascii=False, indent=2)
           print('batch_{}.json com {} filmes'.format(idx, len(chunks[idx])))
