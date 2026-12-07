@@ -1,0 +1,145 @@
+name: Whisper Audio Detection
+
+on:
+  workflow_dispatch:
+    inputs:
+      links_file:
+        description: "Arquivo com links (padrao: links_indefinidos.txt)"
+        required: true
+        default: "links_indefinidos.txt"
+      batch_size:
+        description: "Videos por job paralelo"
+        required: false
+        default: "40"
+      start_index:
+        description: "Indice inicial (0-based) para continuar"
+        required: false
+        default: "0"
+      whisper_model:
+        description: "Modelo Whisper (tiny/base/small/medium)"
+        required: false
+        default: "base"
+      sample_seconds:
+        description: "Segundos de audio para analisar"
+        required: false
+        default: "60"
+      seek_percent:
+        description: "Posicao no video (0.0 a 1.0, 0.5 = meio)"
+        required: false
+        default: "0.5"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  prepare:
+    name: Preparar Batches
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.split.outputs.chunks }}
+      total: ${{ steps.split.outputs.total }}
+      batches_count: ${{ steps.split.outputs.batches_count }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar arquivo de links
+        run: |
+          if [ ! -f "${{ github.event.inputs.links_file }}" ]; then
+            echo "Arquivo ${{ github.event.inputs.links_file }} nao encontrado"
+            echo "Arquivos disponiveis:"
+            ls -la
+            exit 1
+          fi
+          echo "OK: Arquivo encontrado com $(wc -l < ${{ github.event.inputs.links_file }}) linhas"
+
+      - name: Split em batches
+        id: split
+        run: |
+          python3 .github/scripts/split_links.py \
+            --links_file "${{ github.event.inputs.links_file }}" \
+            --batch_size "${{ github.event.inputs.batch_size }}" \
+            --start_index "${{ github.event.inputs.start_index }}"
+
+  detect:
+    name: Whisper Detect (Batch ${{ matrix.batch_idx }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        batch_idx: ${{ fromJson(needs.prepare.outputs.indices) }}
+    env:
+      BATCH_IDX: ${{ matrix.batch_idx }}
+      WHISPER_MODEL: ${{ github.event.inputs.whisper_model }}
+      SAMPLE_SEC: ${{ github.event.inputs.sample_seconds }}
+      SEEK_PERCENT: ${{ github.event.inputs.seek_percent }}
+      DL_TIMEOUT: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Whisper Detection
+        run: |
+          python3 .github/scripts/whisper_detect.py \
+            --batch_file "batch_${{ matrix.batch_idx }}.txt" \
+            --output_csv "result_${{ matrix.batch_idx }}.csv" \
+            --sample_sec "${{ github.event.inputs.sample_seconds }}" \
+            --whisper_model "${{ github.event.inputs.whisper_model }}" \
+            --seek_percent "${{ github.event.inputs.seek_percent }}" \
+            --dl_timeout 180
+
+      - name: Upload batch result
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisper-batch-${{ matrix.batch_idx }}
+          path: result_${{ matrix.batch_idx }}.csv
+          retention-days: 30
+
+  merge:
+    name: Merge Results
+    needs: [prepare, detect]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: whisper-batch-*
+          merge-multiple: false
+          path: artifacts
+
+      - name: Merge CSVs
+        run: |
+          python3 .github/scripts/merge_csv.py \
+            --output_file audio_detectado_whisper_final.csv
+
+      - name: Upload final CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio_detectado_whisper_final
+          path: audio_detectado_whisper_final.csv
+          retention-days: 30
+
+      - name: Resumo Final
+        run: |
+          echo "## Whisper Detection Concluido" >> $GITHUB_STEP_SUMMARY
+          echo "- **Batches processados:** ${{ needs.prepare.outputs.batches_count }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Total videos:** ${{ needs.prepare.outputs.total }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Modelo:** ${{ github.event.inputs.whisper_model }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Amostra:** ${{ github.event.inputs.sample_seconds }}s @ ${{ github.event.inputs.seek_percent }}%" >> $GITHUB_STEP_SUMMARY
+          echo "- **Artifact final:** audio_detectado_whisper_final" >> $GITHUB_STEP_SUMMAR
