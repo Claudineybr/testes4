@@ -95,7 +95,6 @@ jobs:
 
           total_linhas = len(lines)
           
-          # Ajuste automático para não exceder o limite de 256 jobs do GitHub
           effective_batch_size = BATCH_SIZE
           if math.ceil(total_linhas / BATCH_SIZE) > MAX_BATCHES:
               effective_batch_size = math.ceil(total_linhas / MAX_BATCHES)
@@ -134,7 +133,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 20 # Aumentado de 5 para 20
       matrix:
         batch_idx: ${{ fromJson(needs.prepare.outputs.indices) }}
     env:
@@ -188,6 +187,7 @@ jobs:
           import sys
           from pathlib import Path
           import argparse
+          import whisper
 
           def get_duration(url):
               cmd = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', url]
@@ -210,12 +210,6 @@ jobs:
                   print('  [ERRO download] {}'.format(e))
                   return False
 
-          def whisper_lang(wav_path, model_name):
-              import whisper
-              model = whisper.load_model(model_name)
-              result = model.transcribe(wav_path, language=None, task='transcribe', fp16=False)
-              return result.get('language', 'und')
-
           parser = argparse.ArgumentParser()
           parser.add_argument('--batch_file', required=True)
           parser.add_argument('--output_csv', required=True)
@@ -231,6 +225,15 @@ jobs:
           WHISPER_MODEL = args.whisper_model
           SEEK_PERCENT = args.seek_percent
           DL_TIMEOUT = args.dl_timeout
+
+          # OTIMIZAÇÃO: Carrega o modelo apenas UMA vez por batch
+          print('Carregando modelo Whisper: {} ...'.format(WHISPER_MODEL))
+          model = whisper.load_model(WHISPER_MODEL)
+          print('Modelo carregado na memoria.')
+
+          def whisper_lang(wav_path):
+              result = model.transcribe(wav_path, language=None, task='transcribe', fp16=False)
+              return result.get('language', 'und')
 
           with open(BATCH_FILE) as f:
               lines = [l.strip() for l in f if l.strip()]
@@ -262,7 +265,7 @@ jobs:
                   wav = 'tmp/sample_{}.wav'.format(i)
                   lang = 'dl_fail'
                   if download_sample(url, wav, start, SAMPLE_SEC, DL_TIMEOUT):
-                      lang = whisper_lang(wav, WHISPER_MODEL)
+                      lang = whisper_lang(wav)
                       try:
                           os.remove(wav)
                       except:
@@ -270,7 +273,7 @@ jobs:
                   elif start > 0:
                       print('  Fallback: tentando do inicio...')
                       if download_sample(url, wav, 0, SAMPLE_SEC, DL_TIMEOUT):
-                          lang = whisper_lang(wav, WHISPER_MODEL)
+                          lang = whisper_lang(wav)
                           try:
                               os.remove(wav)
                           except:
