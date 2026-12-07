@@ -37,11 +37,17 @@ jobs:
     name: Preparar Batches
     runs-on: ubuntu-latest
     outputs:
+      indices: ${{ steps.split.outputs.indices }}
       chunks: ${{ steps.split.outputs.chunks }}
       total: ${{ steps.split.outputs.total }}
       batches_count: ${{ steps.split.outputs.batches_count }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
       - name: Verificar arquivo de links
         run: |
@@ -56,7 +62,44 @@ jobs:
       - name: Split em batches
         id: split
         run: |
-          python3 .github/scripts/split_links.py \
+          cat > /tmp/split_links.py << 'PYEOF'
+          import json
+          import os
+          import sys
+          import argparse
+
+          parser = argparse.ArgumentParser()
+          parser.add_argument('--links_file', required=True)
+          parser.add_argument('--batch_size', required=True, type=int)
+          parser.add_argument('--start_index', required=True, type=int)
+          args = parser.parse_args()
+
+          LINKS_FILE = args.links_file
+          BATCH_SIZE = args.batch_size
+          START_INDEX = args.start_index
+
+          if not os.path.exists(LINKS_FILE):
+              print('Arquivo {} nao encontrado'.format(LINKS_FILE))
+              print('Disponiveis:', os.listdir('.'))
+              sys.exit(1)
+
+          with open(LINKS_FILE, 'r', encoding='utf-8') as f:
+              lines = [l.strip() for l in f if l.strip() and not l.startswith('#')]
+
+          lines = lines[START_INDEX:]
+          chunks = [lines[i:i+BATCH_SIZE] for i in range(0, len(lines), BATCH_SIZE)]
+
+          indices = list(range(len(chunks)))
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('indices={}\n'.format(json.dumps(indices)))
+              f.write('chunks={}\n'.format(json.dumps(chunks)))
+              f.write('total={}\n'.format(len(lines)))
+              f.write('batches_count={}\n'.format(len(chunks)))
+
+          print('OK {} videos -> {} batches de {}'.format(len(lines), len(chunks), BATCH_SIZE))
+          PYEOF
+          python3 /tmp/split_links.py \
             --links_file "${{ github.event.inputs.links_file }}" \
             --batch_size "${{ github.event.inputs.batch_size }}" \
             --start_index "${{ github.event.inputs.start_index }}"
@@ -95,9 +138,125 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Write batch file from chunks
+        env:
+          CHUNKS: ${{ needs.prepare.outputs.chunks }}
+          IDX: ${{ matrix.batch_idx }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os
+          chunks = json.loads(os.environ['CHUNKS'])
+          idx = int(os.environ['IDX'])
+          with open('batch_{}.txt'.format(idx), 'w', encoding='utf-8') as f:
+              f.write('\n'.join(chunks[idx]))
+          print('batch_{}.txt com {} linhas'.format(idx, len(chunks[idx])))
+          PYEOF
+
       - name: Run Whisper Detection
         run: |
-          python3 .github/scripts/whisper_detect.py \
+          cat > /tmp/whisper_detect.py << 'PYEOF'
+          import subprocess
+          import json
+          import os
+          import csv
+          import sys
+          from pathlib import Path
+          import argparse
+
+          def get_duration(url):
+              cmd = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', url]
+              try:
+                  out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                  return float(json.loads(out.stdout)['format']['duration'])
+              except:
+                  return None
+
+          def download_sample(url, out_path, start_sec, duration=60, timeout=180):
+              cmd = ['ffmpeg', '-v', 'error', '-y', '-ss', str(start_sec), '-t', str(duration), '-i', url,
+                     '-vn', '-acodec', 'pcm_s16le', '-ar', '16000', '-ac', '1', out_path]
+              try:
+                  subprocess.run(cmd, check=True, timeout=timeout)
+                  return True
+              except subprocess.TimeoutExpired:
+                  print('  [TIMEOUT {}s]'.format(timeout))
+                  return False
+              except Exception as e:
+                  print('  [ERRO download] {}'.format(e))
+                  return False
+
+          def whisper_lang(wav_path, model_name):
+              import whisper
+              model = whisper.load_model(model_name)
+              result = model.transcribe(wav_path, language=None, task='transcribe', fp16=False)
+              return result.get('language', 'und')
+
+          parser = argparse.ArgumentParser()
+          parser.add_argument('--batch_file', required=True)
+          parser.add_argument('--output_csv', required=True)
+          parser.add_argument('--sample_sec', required=True, type=int)
+          parser.add_argument('--whisper_model', required=True)
+          parser.add_argument('--seek_percent', required=True, type=float)
+          parser.add_argument('--dl_timeout', required=True, type=int)
+          args = parser.parse_args()
+
+          BATCH_FILE = args.batch_file
+          OUTPUT_CSV = args.output_csv
+          SAMPLE_SEC = args.sample_sec
+          WHISPER_MODEL = args.whisper_model
+          SEEK_PERCENT = args.seek_percent
+          DL_TIMEOUT = args.dl_timeout
+
+          with open(BATCH_FILE) as f:
+              lines = [l.strip() for l in f if l.strip()]
+
+          print('Batch: {}, Videos: {}'.format(BATCH_FILE, len(lines)))
+
+          Path('tmp').mkdir(exist_ok=True)
+
+          with open(OUTPUT_CSV, 'w', newline='', encoding='utf-8') as out:
+              writer = csv.writer(out)
+              writer.writerow(['titulo', 'url', 'whisper_lang'])
+
+              for i, line in enumerate(lines):
+                  if '|' in line:
+                      titulo, url = [x.strip() for x in line.split('|', 1)]
+                  else:
+                      titulo, url = 'item_{}'.format(i), line
+
+                  print('[{}] {} (url: {})'.format(i+1, titulo[:70], url))
+
+                  dur = get_duration(url)
+                  if dur and dur > 120:
+                      start = dur * SEEK_PERCENT
+                      print('  Duracao: {:.0f}s -> seek {:.0f}s'.format(dur, start))
+                  else:
+                      start = 0
+                      print('  Duracao curta/desconhecida -> inicio')
+
+                  wav = 'tmp/sample_{}.wav'.format(i)
+                  lang = 'dl_fail'
+                  if download_sample(url, wav, start, SAMPLE_SEC, DL_TIMEOUT):
+                      lang = whisper_lang(wav, WHISPER_MODEL)
+                      try:
+                          os.remove(wav)
+                      except:
+                          pass
+                  elif start > 0:
+                      print('  Fallback: tentando do inicio...')
+                      if download_sample(url, wav, 0, SAMPLE_SEC, DL_TIMEOUT):
+                          lang = whisper_lang(wav, WHISPER_MODEL)
+                          try:
+                              os.remove(wav)
+                          except:
+                              pass
+
+                  writer.writerow([titulo, url, lang])
+                  out.flush()
+                  print('  -> {}'.format(lang))
+
+          print('Batch {} concluido: {}'.format(BATCH_FILE, OUTPUT_CSV))
+          PYEOF
+          python3 /tmp/whisper_detect.py \
             --batch_file "batch_${{ matrix.batch_idx }}.txt" \
             --output_csv "result_${{ matrix.batch_idx }}.csv" \
             --sample_sec "${{ github.event.inputs.sample_seconds }}" \
@@ -117,6 +276,13 @@ jobs:
     needs: [prepare, detect]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - uses: actions/download-artifact@v4
         with:
           pattern: whisper-batch-*
@@ -125,7 +291,60 @@ jobs:
 
       - name: Merge CSVs
         run: |
-          python3 .github/scripts/merge_csv.py \
+          cat > /tmp/merge_csv.py << 'PYEOF'
+          import csv
+          import glob
+          import os
+          from collections import Counter
+
+          import argparse
+          parser = argparse.ArgumentParser()
+          parser.add_argument('--output_file', required=True)
+          args = parser.parse_args()
+
+          OUTPUT_FILE = args.output_file
+          batch_files = sorted(glob.glob('artifacts/**/result_*.csv', recursive=True))
+
+          print('Encontrados {} arquivos de batch'.format(len(batch_files)))
+
+          total_rows = 0
+          with open(OUTPUT_FILE, 'w', newline='', encoding='utf-8') as out:
+              writer = csv.writer(out)
+              writer.writerow(['titulo', 'url', 'whisper_lang'])
+              for bf in batch_files:
+                  with open(bf, encoding='utf-8') as inp:
+                      reader = csv.reader(inp)
+                      next(reader)
+                      for row in reader:
+                          writer.writerow(row)
+                          total_rows += 1
+
+          print('Merge final: {} linhas em {}'.format(total_rows, OUTPUT_FILE))
+
+          langs = Counter()
+          with open(OUTPUT_FILE, encoding='utf-8') as f:
+              reader = csv.DictReader(f)
+              for row in reader:
+                  langs[row['whisper_lang']] += 1
+
+          print('\nDistribuicao final:')
+          for lang, count in langs.most_common():
+              print('  {:8} : {}'.format(lang, count))
+
+          pt_count = langs.get('pt', 0) + langs.get('por', 0)
+          print('\nPortugues (pt/por): {}'.format(pt_count))
+
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY', '')
+          if summary_path:
+              with open(summary_path, 'a') as s:
+                  s.write('# Whisper Detection Concluido\n\n')
+                  s.write('- **Total videos:** {}\n'.format(total_rows))
+                  s.write('- **Arquivo final:** {}\n\n'.format(OUTPUT_FILE))
+                  s.write('## Distribuicao de idiomas\n')
+                  for lang, cnt in langs.most_common():
+                      s.write('- **{}**: {}\n'.format(lang, cnt))
+          PYEOF
+          python3 /tmp/merge_csv.py \
             --output_file audio_detectado_whisper_final.csv
 
       - name: Upload final CSV
@@ -142,4 +361,4 @@ jobs:
           echo "- **Total videos:** ${{ needs.prepare.outputs.total }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Modelo:** ${{ github.event.inputs.whisper_model }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Amostra:** ${{ github.event.inputs.sample_seconds }}s @ ${{ github.event.inputs.seek_percent }}%" >> $GITHUB_STEP_SUMMARY
-          echo "- **Artifact final:** audio_detectado_whisper_final" >> $GITHUB_STEP_SUMMAR
+          echo "- **Artifact final:** audio_detectado_whisper_final" >> $GITHUB_STEP_SUMMARY
